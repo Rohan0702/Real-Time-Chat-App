@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pulse Chat</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="ambient ambient-one" aria-hidden="true"></div>
+    <div class="ambient ambient-two" aria-hidden="true"></div>
+
+    <div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
+        <div class="loader-ring"></div>
+        <p id="loading-text">Loading...</p>
+    </div>
+
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+    <main class="app-container">
+        <section id="auth-screen" class="auth-card hidden">
+            <h1>Pulse Chat</h1>
+            <p class="auth-subtitle">Create an account, login, then join realtime chat.</p>
+
+            <div class="auth-tabs">
+                <button id="tab-login" class="auth-tab active" type="button">Login</button>
+                <button id="tab-register" class="auth-tab" type="button">Create Account</button>
+            </div>
+
+            <form id="login-form" class="auth-form">
+                <label for="login-username">Username</label>
+                <input id="login-username" autocomplete="username" required>
+                <label for="login-password">Password</label>
+                <input id="login-password" type="password" autocomplete="current-password" required>
+                <button type="submit" class="primary-btn full-width">Login</button>
+            </form>
+
+            <form id="register-form" class="auth-form hidden">
+                <label for="register-username">Username (3-20 chars, letters/numbers/._- ; spaces auto-fix)</label>
+                <input id="register-username" autocomplete="username" required>
+                <label for="register-display">Display Name</label>
+                <input id="register-display" maxlength="30" placeholder="How others see you">
+                <label for="register-password">Password (min 6 chars)</label>
+                <input id="register-password" type="password" autocomplete="new-password" required>
+                <button type="submit" class="primary-btn full-width">Create Account</button>
+            </form>
+        </section>
+
+        <section id="chat-app" class="chat-shell hidden">
+            <aside class="sidebar">
+                <div class="brand-block">
+                    <p class="eyebrow">Realtime Hub</p>
+                    <h2>Online Users</h2>
+                    <span id="online-count">Online: 0</span>
+                </div>
+
+                <div class="me-card">
+                    <div id="me-avatar" class="avatar-badge large-avatar">A</div>
+                    <div class="me-copy">
+                        <b id="me-display">Account</b>
+                        <small id="me-username">@account</small>
+                    </div>
+                </div>
+
+                <div class="profile-actions">
+                    <button id="edit-profile-btn" class="ghost-btn full-width" type="button">Edit Profile</button>
+                    <button id="logout-btn" class="ghost-btn full-width" type="button">Logout</button>
+                </div>
+
+                <button id="public-room-btn" class="ghost-btn full-width" type="button">Public Room</button>
+                <div id="users" class="user-list"></div>
+            </aside>
+
+            <section class="chat-panel">
+                <header class="header">
+                    <div>
+                        <h2>Realtime Chat</h2>
+                        <p id="active-dm">Currently chatting in Public Room</p>
+                    </div>
+                    <div class="header-actions">
+                        <span id="connection-state" class="status-chip offline">Disconnected</span>
+                    </div>
+                </header>
+
+                <div id="chat-box" class="chat-box"></div>
+                <div id="typing" class="typing-indicator"></div>
+
+                <div class="composer">
+                    <div class="composer-row">
+                        <input id="message" placeholder="Type your message..." autocomplete="off">
+                        <input type="file" id="fileInput" hidden>
+                        <button id="choose-file-btn" class="ghost-btn" type="button">Choose File</button>
+                        <button id="send-btn" class="primary-btn" type="button">Send</button>
+                    </div>
+                    <div class="emoji-strip">
+                        <button class="emoji-btn" data-emoji="&#128512;" aria-label="Smile" type="button">&#128512;</button>
+                        <button class="emoji-btn" data-emoji="&#128514;" aria-label="Laugh" type="button">&#128514;</button>
+                        <button class="emoji-btn" data-emoji="&#10084;" aria-label="Heart" type="button">&#10084;</button>
+                        <button class="emoji-btn" data-emoji="&#128293;" aria-label="Fire" type="button">&#128293;</button>
+                        <button id="send-file-btn" class="ghost-btn small-btn" type="button">Send Selected File</button>
+                        <span id="file-name" class="file-name">No file selected</span>
+                    </div>
+                </div>
+            </section>
+        </section>
+    </main>
+
+    <section id="profile-modal" class="modal hidden" aria-modal="true" role="dialog">
+        <div class="modal-backdrop"></div>
+        <div class="modal-card">
+            <h3>Edit Profile</h3>
+            <form id="profile-form" class="modal-form">
+                <label for="profile-display">Display Name</label>
+                <input id="profile-display" maxlength="30" required>
+
+                <label for="profile-bio">Bio</label>
+                <textarea id="profile-bio" maxlength="180" placeholder="Tell people about you"></textarea>
+
+                <label for="profile-current-password">Current Password (required if changing password)</label>
+                <input id="profile-current-password" type="password" autocomplete="current-password">
+
+                <label for="profile-new-password">New Password (optional)</label>
+                <input id="profile-new-password" type="password" autocomplete="new-password">
+
+                <div class="modal-actions">
+                    <button id="close-profile-btn" class="ghost-btn" type="button">Cancel</button>
+                    <button class="primary-btn" type="submit">Save</button>
+                </div>
+            </form>
+        </div>
+    </section>
+
+    <script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
+    <script>
+        var socket = null;
+        var state = {
+            user: null,
+            privateUser: "",
+            currentUsers: [],
+            typingTimer: null
+        };
+
+        var authScreen = document.getElementById("auth-screen");
+        var chatApp = document.getElementById("chat-app");
+        var loginForm = document.getElementById("login-form");
+        var registerForm = document.getElementById("register-form");
+        var loginTab = document.getElementById("tab-login");
+        var registerTab = document.getElementById("tab-register");
+        var chatBox = document.getElementById("chat-box");
+        var typingLabel = document.getElementById("typing");
+        var userList = document.getElementById("users");
+        var activeDm = document.getElementById("active-dm");
+        var messageInput = document.getElementById("message");
+        var fileInput = document.getElementById("fileInput");
+        var fileName = document.getElementById("file-name");
+        var onlineCount = document.getElementById("online-count");
+        var meAvatar = document.getElementById("me-avatar");
+        var meDisplay = document.getElementById("me-display");
+        var meUsername = document.getElementById("me-username");
+        var connectionState = document.getElementById("connection-state");
+        var profileModal = document.getElementById("profile-modal");
+        var loadingOverlay = document.getElementById("loading-overlay");
+        var loadingText = document.getElementById("loading-text");
+        var toastRoot = document.getElementById("toast-root");
+
+        function setLoading(isLoading, text) {
+            loadingText.textContent = text || "Loading...";
+            if (isLoading) {
+                loadingOverlay.classList.remove("hidden");
+                return;
+            }
+            loadingOverlay.classList.add("hidden");
+        }
+
+        function showToast(message, type) {
+            var item = document.createElement("div");
+            item.className = "toast " + (type || "info");
+            item.textContent = message;
+            toastRoot.appendChild(item);
+            setTimeout(function () {
+                item.classList.add("toast-hide");
+                setTimeout(function () {
+                    item.remove();
+                }, 220);
+            }, 2600);
+        }
+
+        function setAuthTab(tab) {
+            if (tab === "login") {
+                loginTab.classList.add("active");
+                registerTab.classList.remove("active");
+                loginForm.classList.remove("hidden");
+                registerForm.classList.add("hidden");
+                return;
+            }
+            registerTab.classList.add("active");
+            loginTab.classList.remove("active");
+            registerForm.classList.remove("hidden");
+            loginForm.classList.add("hidden");
+        }
+
+        function avatarLetter(name) {
+            var initial = ((name || "?").trim().charAt(0) || "?").toUpperCase();
+            return initial;
+        }
+
+        function updateUserCard() {
+            if (!state.user) {
+                return;
+            }
+            meAvatar.textContent = avatarLetter(state.user.display_name || state.user.username);
+            meDisplay.textContent = state.user.display_name;
+            meUsername.textContent = "@" + state.user.username;
+        }
+
+        function setConnection(isOnline) {
+            if (isOnline) {
+                connectionState.textContent = "Connected";
+                connectionState.classList.remove("offline");
+                connectionState.classList.add("online");
+                return;
+            }
+            connectionState.textContent = "Disconnected";
+            connectionState.classList.remove("online");
+            connectionState.classList.add("offline");
+        }
+
+        function showAuth() {
+            chatApp.classList.add("hidden");
+            authScreen.classList.remove("hidden");
+            setAuthTab("login");
+        }
+
+        function showChat() {
+            authScreen.classList.add("hidden");
+            chatApp.classList.remove("hidden");
+            updateUserCard();
+            updateActiveTarget();
+            setTimeout(function () {
+                messageInput.focus();
+            }, 120);
+        }
+
+        function updateActiveTarget() {
+            if (state.privateUser) {
+                var user = getOnlineUser(state.privateUser);
+                if (user) {
+                    activeDm.textContent = "Private chat with " + user.display_name + " (@" + user.username + ")";
+                    return;
+                }
+                activeDm.textContent = "Private chat with @" + state.privateUser;
+                return;
+            }
+            activeDm.textContent = "Currently chatting in Public Room";
+        }
+
+        function appendSystemNote(text) {
+            var note = document.createElement("div");
+            note.className = "system-note";
+            note.textContent = text;
+            chatBox.appendChild(note);
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function appendBubble(data, isFile) {
+            if (!data) {
+                return;
+            }
+
+            if (data.system) {
+                appendSystemNote(data.text || "");
+                return;
+            }
+
+            var bubble = document.createElement("div");
+            bubble.className = "bubble";
+            if (state.user && data.username === state.user.username) {
+                bubble.classList.add("own");
+            }
+
+            var avatar = document.createElement("div");
+            avatar.className = "avatar-badge";
+            avatar.textContent = avatarLetter(data.display_name || data.username);
+
+            var body = document.createElement("div");
+            body.className = "bubble-body";
+
+            var meta = document.createElement("div");
+            meta.className = "bubble-meta";
+            var name = document.createElement("b");
+            name.textContent = data.display_name || data.username || "User";
+            var timestamp = document.createElement("small");
+            timestamp.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            meta.appendChild(name);
+
+            if (data.private) {
+                var privateChip = document.createElement("span");
+                privateChip.className = "private-chip";
+                privateChip.textContent = "DM";
+                meta.appendChild(privateChip);
+            }
+
+            meta.appendChild(timestamp);
+            body.appendChild(meta);
+
+            if (isFile) {
+                var fileLink = document.createElement("a");
+                fileLink.href = data.file;
+                fileLink.download = data.name || "file";
+                fileLink.textContent = "Download: " + (data.name || "file");
+                fileLink.className = "file-link";
+                body.appendChild(fileLink);
+            } else {
+                var text = document.createElement("p");
+                text.textContent = data.text || "";
+                body.appendChild(text);
+            }
+
+            bubble.appendChild(avatar);
+            bubble.appendChild(body);
+            chatBox.appendChild(bubble);
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function getOnlineUser(username) {
+            for (var i = 0; i < state.currentUsers.length; i += 1) {
+                if (state.currentUsers[i].username === username) {
+                    return state.currentUsers[i];
+                }
+            }
+            return null;
+        }
+
+        function renderUsers() {
+            userList.innerHTML = "";
+
+            state.currentUsers.forEach(function (user) {
+                var row = document.createElement("div");
+                row.className = "user-row";
+                if (state.privateUser === user.username) {
+                    row.classList.add("active");
+                }
+
+                var left = document.createElement("div");
+                left.className = "user-left";
+
+                var avatar = document.createElement("div");
+                avatar.className = "avatar-badge";
+                avatar.textContent = avatarLetter(user.display_name || user.username);
+
+                var copy = document.createElement("div");
+                copy.className = "user-copy";
+                var title = document.createElement("b");
+                title.textContent = user.display_name || user.username;
+                var subtitle = document.createElement("small");
+                subtitle.textContent = "@" + user.username;
+
+                copy.appendChild(title);
+                copy.appendChild(subtitle);
+                left.appendChild(avatar);
+                left.appendChild(copy);
+                row.appendChild(left);
+
+                var actionButton = document.createElement("button");
+                actionButton.className = "ghost-btn small-btn";
+                if (state.user && user.username === state.user.username) {
+                    actionButton.textContent = "You";
+                    actionButton.disabled = true;
+                } else {
+                    actionButton.textContent = "DM";
+                    actionButton.onclick = function () {
+                        startPrivate(user.username);
+                    };
+                }
+
+                row.appendChild(actionButton);
+                userList.appendChild(row);
+            });
+
+            onlineCount.textContent = "Online: " + state.currentUsers.length;
+        }
+
+        function startPrivate(username) {
+            state.privateUser = username;
+            updateActiveTarget();
+            renderUsers();
+            var selected = getOnlineUser(username);
+            if (selected) {
+                appendSystemNote("Private mode: " + selected.display_name);
+            }
+        }
+
+        function clearPrivate() {
+            state.privateUser = "";
+            updateActiveTarget();
+            renderUsers();
+            appendSystemNote("Switched to Public Room");
+        }
+
+        function emitTyping() {
+            if (!socket || !socket.connected) {
+                return;
+            }
+            socket.emit("typing", { to: state.privateUser || "" });
+        }
+
+        function sendMessage() {
+            var text = messageInput.value.trim();
+            if (!text || !socket || !socket.connected) {
+                return;
+            }
+
+            var payload = { text: text };
+            if (state.privateUser) {
+                payload.to = state.privateUser;
+            }
+            socket.emit("message", payload);
+            messageInput.value = "";
+        }
+
+        function sendFile() {
+            var file = fileInput.files[0];
+            if (!file || !socket || !socket.connected) {
+                return;
+            }
+
+            var reader = new FileReader();
+            reader.onload = function (event) {
+                var payload = {
+                    file: event.target.result,
+                    name: file.name
+                };
+                if (state.privateUser) {
+                    payload.to = state.privateUser;
+                }
+                socket.emit("file", payload);
+            };
+            reader.readAsDataURL(file);
+
+            fileInput.value = "";
+            fileName.textContent = "No file selected";
+        }
+
+        function connectSocket() {
+            if (socket) {
+                socket.disconnect();
+            }
+
+            socket = io();
+            socket.on("connect", function () {
+                setConnection(true);
+                socket.emit("join");
+            });
+
+            socket.on("disconnect", function () {
+                setConnection(false);
+            });
+
+            socket.on("connect_error", function () {
+                setConnection(false);
+                showToast("Session expired. Please login again.", "error");
+                if (socket) {
+                    socket.disconnect();
+                }
+                state.user = null;
+                state.privateUser = "";
+                state.currentUsers = [];
+                chatBox.innerHTML = "";
+                renderUsers();
+                showAuth();
+            });
+
+            socket.on("message", function (payload) {
+                appendBubble(payload, false);
+            });
+
+            socket.on("file", function (payload) {
+                appendBubble(payload, true);
+            });
+
+            socket.on("online_users", function (users) {
+                state.currentUsers = users || [];
+                if (state.privateUser && !getOnlineUser(state.privateUser)) {
+                    state.privateUser = "";
+                    updateActiveTarget();
+                    appendSystemNote("Selected private user went offline. Back to Public Room.");
+                }
+                renderUsers();
+            });
+
+            socket.on("typing", function (payload) {
+                if (!payload || !payload.display_name) {
+                    return;
+                }
+
+                if (payload.to && !state.privateUser) {
+                    return;
+                }
+
+                if (payload.to && state.privateUser && payload.username !== state.privateUser) {
+                    return;
+                }
+
+                typingLabel.textContent = payload.display_name + " is typing...";
+                typingLabel.classList.add("visible");
+                clearTimeout(state.typingTimer);
+                state.typingTimer = setTimeout(function () {
+                    typingLabel.classList.remove("visible");
+                    typingLabel.textContent = "";
+                }, 1400);
+            });
+        }
+
+        function closeProfileModal() {
+            profileModal.classList.add("hidden");
+        }
+
+        function openProfileModal() {
+            if (!state.user) {
+                return;
+            }
+            document.getElementById("profile-display").value = state.user.display_name || "";
+            document.getElementById("profile-bio").value = state.user.bio || "";
+            document.getElementById("profile-current-password").value = "";
+            document.getElementById("profile-new-password").value = "";
+            profileModal.classList.remove("hidden");
+        }
+
+        function updateUserFromResponse(user) {
+            state.user = user;
+            updateUserCard();
+            renderUsers();
+        }
+
+        async function login(username, password) {
+            setLoading(true, "Signing in...");
+            try {
+                var response = await fetch("/api/login", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ username: username, password: password })
+                });
+                var data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || "Unable to login.");
+                }
+                state.user = data.user;
+                showChat();
+                connectSocket();
+                showToast("Welcome back, " + state.user.display_name + ".", "success");
+            } catch (error) {
+                showToast(error.message, "error");
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        async function registerAccount(username, displayName, password) {
+            setLoading(true, "Creating account...");
+            try {
+                var response = await fetch("/api/register", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        username: username,
+                        display_name: displayName,
+                        password: password
+                    })
+                });
+                var data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || "Unable to create account.");
+                }
+                showToast("Account created. Login to continue.", "success");
+                setAuthTab("login");
+                document.getElementById("login-username").value = data.username || username;
+                document.getElementById("login-password").focus();
+            } catch (error) {
+                showToast(error.message, "error");
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        async function logout() {
+            setLoading(true, "Logging out...");
+            try {
+                await fetch("/api/logout", { method: "POST" });
+                showToast("Logged out.", "info");
+            } finally {
+                if (socket) {
+                    socket.disconnect();
+                    socket = null;
+                }
+                state.user = null;
+                state.privateUser = "";
+                state.currentUsers = [];
+                chatBox.innerHTML = "";
+                renderUsers();
+                showAuth();
+                setConnection(false);
+                setLoading(false);
+            }
+        }
+
+        async function saveProfile(event) {
+            event.preventDefault();
+            setLoading(true, "Saving profile...");
+
+            var payload = {
+                display_name: document.getElementById("profile-display").value.trim(),
+                bio: document.getElementById("profile-bio").value.trim(),
+                current_password: document.getElementById("profile-current-password").value,
+                new_password: document.getElementById("profile-new-password").value
+            };
+
+            try {
+                var response = await fetch("/api/profile", {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                var data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || "Unable to update profile.");
+                }
+                updateUserFromResponse(data.user);
+                closeProfileModal();
+                showToast("Profile updated.", "success");
+            } catch (error) {
+                showToast(error.message, "error");
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        async function bootstrap() {
+            setLoading(true, "Checking session...");
+            try {
+                var response = await fetch("/api/me");
+                var data = await response.json();
+                if (data.authenticated && data.user) {
+                    state.user = data.user;
+                    showChat();
+                    connectSocket();
+                } else {
+                    showAuth();
+                }
+            } catch (error) {
+                showAuth();
+                showToast("Could not reach server. Refresh and try again.", "error");
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        loginTab.addEventListener("click", function () {
+            setAuthTab("login");
+        });
+        registerTab.addEventListener("click", function () {
+            setAuthTab("register");
+        });
+
+        loginForm.addEventListener("submit", function (event) {
+            event.preventDefault();
+            login(
+                document.getElementById("login-username").value.trim(),
+                document.getElementById("login-password").value
+            );
+        });
+
+        registerForm.addEventListener("submit", function (event) {
+            event.preventDefault();
+            registerAccount(
+                document.getElementById("register-username").value.trim(),
+                document.getElementById("register-display").value.trim(),
+                document.getElementById("register-password").value
+            );
+        });
+
+        document.getElementById("edit-profile-btn").addEventListener("click", openProfileModal);
+        document.getElementById("logout-btn").addEventListener("click", logout);
+        document.getElementById("public-room-btn").addEventListener("click", clearPrivate);
+        document.getElementById("choose-file-btn").addEventListener("click", function () {
+            fileInput.click();
+        });
+        document.getElementById("send-file-btn").addEventListener("click", sendFile);
+        document.getElementById("send-btn").addEventListener("click", sendMessage);
+        document.getElementById("close-profile-btn").addEventListener("click", closeProfileModal);
+        document.getElementById("profile-form").addEventListener("submit", saveProfile);
+        document.querySelector("#profile-modal .modal-backdrop").addEventListener("click", closeProfileModal);
+
+        fileInput.addEventListener("change", function () {
+            if (fileInput.files[0]) {
+                fileName.textContent = fileInput.files[0].name;
+                return;
+            }
+            fileName.textContent = "No file selected";
+        });
+
+        messageInput.addEventListener("input", emitTyping);
+        messageInput.addEventListener("keydown", function (event) {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                sendMessage();
+            }
+        });
+
+        document.querySelectorAll(".emoji-btn").forEach(function (button) {
+            button.addEventListener("click", function () {
+                messageInput.value += button.getAttribute("data-emoji");
+                messageInput.focus();
+            });
+        });
+
+        document.addEventListener("keydown", function (event) {
+            if (event.key === "Escape") {
+                closeProfileModal();
+            }
+        });
+
+        bootstrap();
+    </script>
+</body>
+</html>
